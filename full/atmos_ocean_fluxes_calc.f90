@@ -2,6 +2,7 @@ module atmos_ocean_fluxes_calc_mod
   use coupler_types_mod, only : coupler_1d_bc_type,&
       & ind_flux,&
       & ind_kw,&
+      & ind_kw_asym, & !Xiaohui added
       & ind_u10,&
       & ind_ustar,&
       & ind_hs,&
@@ -37,7 +38,9 @@ module atmos_ocean_fluxes_calc_mod
   character(len=256) :: version = '$Id$'
   character(len=256) :: tagname = '$Name$'
   integer :: kw_dic = 0
-  namelist /kw_nml/  kw_dic
+  integer :: AsymBubble = 0
+  real :: As = 3.33e-7,n_sym=0.35,n_asym = 0.66 !As=0.12./360000  coefficient for asymmetric bubbles, 100*60*60 is from cm/hour to m/s, n_asym is for the power of Alpha in asymmetric bubble part
+  namelist /kw_nml/  kw_dic, AsymBubble, As,n_sym,n_asym
 
 contains
   !> \brief Calculate the ocean gas fluxes. Units should be mol/m^2/s, upward flux is positive.
@@ -127,13 +130,17 @@ contains
           if (gas_fluxes%bc(n)%implementation .eq. 'ocmip2') then
             do i = 1, length
               if (seawater(i) == 1.) then
-                if (trim(gas_fluxes%bc(n)%name) == 'co2_flux') then
+                !if (trim(gas_fluxes%bc(n)%name) == 'co2_flux') then
+                ! Xiaohui: add oxygen flux calculation
+                if (trim(gas_fluxes%bc(n)%name) == 'co2_flux'.or.trim(gas_fluxes%bc(n)%name) == 'o2_flux') then
+                !if (trim(gas_fluxes%bc(n)%name) == 'co2_flux') then
                    if (kw_dic==0) then
                       gas_fluxes%bc(n)%field(ind_kw)%values(i) =&
                            gas_fluxes%bc(n)%param(1) * gas_fields_atm%bc(n)%field(ind_u10)%values(i)**2
                    elseif (kw_dic==1) then
                       gas_fluxes%bc(n)%field(ind_kw)%values(i) =&
                           DM18_mean (gas_fields_atm%bc(n)%field(ind_u10)%values(i))
+                      gas_fluxes%bc(n)%field(ind_kw_asym)%values(i) = 0.0 !Xiaohui
                    elseif (kw_dic==2) then
                       if (gas_fields_atm%bc(n)%field(ind_hs)%values(i)>0.5.and.&
                           gas_fields_atm%bc(n)%field(ind_hs)%values(i)<30.) then
@@ -146,6 +153,13 @@ contains
                     ! DM18_mean
                          gas_fluxes%bc(n)%field(ind_kw)%values(i) =0.775*&!(Ustar,HS,SC,Alpha)
                             DM18 (gas_fields_atm%bc(n)%field(ind_ustar)%values(i),&
+                                   gas_fields_atm%bc(n)%field(ind_hs)%values(i),&
+                                   gas_fields_ice%bc(n)%field(ind_sc_no)%values(i),&
+                                   gas_fields_ice%bc(n)%field(ind_alpha)%values(i),&
+                                   tsurf(i))
+                           ! Xiaohui add asymmetric bubbles
+                          gas_fluxes%bc(n)%field(ind_kw_asym)%values(i) = &!(Ustar,HS,SC,Alpha)
+                            DM18Asym(gas_fields_atm%bc(n)%field(ind_ustar)%values(i),&
                                    gas_fields_atm%bc(n)%field(ind_hs)%values(i),&
                                    gas_fields_ice%bc(n)%field(ind_sc_no)%values(i),&
                                    gas_fields_ice%bc(n)%field(ind_alpha)%values(i),&
@@ -167,7 +181,11 @@ contains
                 gas_fluxes%bc(n)%field(ind_flux)%values(i) =&
                     & gas_fluxes%bc(n)%field(ind_kw)%values(i) *&
                     & sqrt(660. / (gas_fields_ice%bc(n)%field(ind_sc_no)%values(i) + epsln)) *&
-                    & (gas_fields_ice%bc(n)%field(ind_csurf)%values(i) - cair(i))
+                    & (gas_fields_ice%bc(n)%field(ind_csurf)%values(i) - cair(i)) + &
+                    (gas_fluxes%bc(n)%field(ind_kw_asym)%values(i) *&
+                    & sqrt(660. /(gas_fields_ice%bc(n)%field(ind_sc_no)%values(i) + epsln)) *&
+                    & (-cair(i)))
+
                 gas_fluxes%bc(n)%field(ind_flux0)%values(i) =&
                     & gas_fluxes%bc(n)%field(ind_kw)%values(i) *&
                     & sqrt(660. / (gas_fields_ice%bc(n)%field(ind_sc_no)%values(i) + epsln)) *&
@@ -177,6 +195,7 @@ contains
                    (gas_fields_ice%bc(n)%field(ind_alpha)%values(i) * permeg + epsln)
               else
                 gas_fluxes%bc(n)%field(ind_kw)%values(i) = 0.0
+                gas_fluxes%bc(n)%field(ind_kw_asym)%values(i) = 0.0 ! Xiaohui
                 gas_fluxes%bc(n)%field(ind_flux)%values(i) = 0.0
                 gas_fluxes%bc(n)%field(ind_flux0)%values(i) = 0.0
                 gas_fluxes%bc(n)%field(ind_deltap)%values(i) = 0.0
@@ -524,8 +543,7 @@ contains
     else
        do i=2,N
           if (XI(i)>XO) then
-             interp_linear =
-YI(i-1)+(XO-XI(i-1))*(YI(i)-YI(i-1))/(XI(i)-XI(i-1))
+             interp_linear = YI(i-1)+(XO-XI(i-1))*(YI(i)-YI(i-1))/(XI(i)-XI(i-1))
              return
           endif
        enddo
@@ -576,20 +594,43 @@ YI(i-1)+(XO-XI(i-1))*(YI(i)-YI(i-1))/(XI(i)-XI(i-1))
 ! Note that the model output is ustar_water,
 ! Ustar_air^2*rho_air=Ustar_water^2*rho_water.
 ! rho_air=1.225 kg/m3; rho_water=1035 kg/m3
-    real, parameter :: c_nb = 1.66e-4 !< Non-bubble flux coefficient
-(dimensionless)
-    real, parameter :: c_b = 1.1e-5 !< Bubble flux coefficient (s2 m-2)
+    real, parameter :: c_nb = 1.3816e-4 !< Non-bubble flux coefficient
+! (dimensionless)    
+    real, parameter :: c_b = 161e-5 !< Bubble flux coefficient (s2 m-2)
     real, parameter :: SC_CO2=660 !< Schmidt number for CO2 at standard (?)
-conditions
+! conditions    
     real, parameter :: gamma = 5./3 !<exponent on ustar (DM18)
     real, parameter :: zeta = 2./3  !< exponent on g*Hs (DM18)
     real, parameter :: atm2pa = 1./101325. !< pressure conversion factor
     real, parameter :: R = 8.314 !< Ideal gas constant, units: k*mol/m3/Pa (k is
-kelvin)
+! kelvin)   
     real, parameter :: grav=9.81 !<Gravity (m s-2) should be defined elsewhere?
     DM18 = c_nb*Ustar +&
            c_b*sqrt(SC/SC_CO2)*(Ustar**gamma)*((grav*Hs)**zeta)/&
-           (Alpha*atm2pa*R*SST)
+           (Alpha*atm2pa*R*SST)**(n_sym)
     !DM18 = 1e-5*Alpha*atm2pa*R*SST
   end function DM18
+
+ ! Xiaohui DM18  asymmetric  bubble induced KW in m/s
+  real function DM18Asym(Ustar,HS,SC,Alpha,SST)
+    real, intent(in) :: Ustar, &!< wind speed in m s-1, ustar_air
+                        Hs, &   !< wave height in m
+                        SC, &   !< Dimensionless Schmidt number
+                        Alpha, &!< Solubility in mol m-3 atm-1;
+                        SST     !< SST in K
+    real, parameter :: SC_CO2=660 !< Schmidt number for CO2 at standard (?) conditions
+    real, parameter :: gamma = 5./3 !<exponent on ustar (DM18)
+    real, parameter :: zeta = 2./3  !< exponent on g*Hs (DM18)
+    real, parameter :: atm2pa = 1./101325. !< pressure conversion factor
+    real, parameter :: R = 8.314 !< Ideal gas constant, units: k*mol/m3/Pa (k is kelvin)
+    real, parameter :: grav=9.81 !<Gravity (m s-2) should be defined elsewhere?
+    if (AsymBubble ==1) then
+    ! add asymmetric bubble term
+    DM18Asym = As*sqrt(SC/SC_CO2)*(Ustar**gamma)*((grav*Hs)**zeta)/&
+           ((Alpha*atm2pa*R*SST)**n_asym)
+   else
+   ! only symmetric bubble term
+    DM18Asym = 0
+   endif
+  end function DM18Asym
 end module atmos_ocean_fluxes_calc_mod
